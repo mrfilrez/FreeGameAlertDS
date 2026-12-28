@@ -303,7 +303,7 @@ export class DealAggregator {
     if (this.options.dealsRepo) {
       const activeIds = new Set<string>();
       for (const deal of activeDeals) {
-        this.options.dealsRepo.upsertDeal(deal);
+        this.options.dealsRepo.upsertDeal(deal, now.toISOString());
         activeIds.add(deal.id);
       }
       this.options.dealsRepo.markExpiredInactive(now.toISOString());

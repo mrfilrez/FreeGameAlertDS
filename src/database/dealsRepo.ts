@@ -1,31 +1,100 @@
 import type { GameDeal, SteamEnrichment } from '../types/deal.js';
 import type { SqliteDatabase } from './db.js';
 
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+interface WeekendCampaign {
+  campaign: number;
+  ends_at: string | null;
+  last_seen_at: string;
+}
+
+function isSteamWeekend(deal: GameDeal): boolean {
+  return deal.platform === 'steam' && deal.dealType === 'free_weekend';
+}
+
+function dateMs(value: string | null): number {
+  return value === null ? NaN : Date.parse(value);
+}
+
 export class DealsRepo {
   constructor(private readonly db: SqliteDatabase) {}
 
-  upsertDeal(deal: GameDeal): void {
-    const nowIso = new Date().toISOString();
-    this.db
-      .prepare(
-        `INSERT INTO deals (id, dedupe_key, data_json, first_seen_at, last_seen_at, ends_at, is_active)
-         VALUES (?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(id) DO UPDATE SET
-           dedupe_key = excluded.dedupe_key,
-           data_json = excluded.data_json,
-           last_seen_at = excluded.last_seen_at,
-           ends_at = excluded.ends_at,
-           is_active = excluded.is_active`,
-      )
-      .run(
-        deal.id,
-        deal.dedupeKey,
-        JSON.stringify(deal),
-        nowIso,
-        nowIso,
-        deal.endsAt,
-        deal.isActive ? 1 : 0,
-      );
+  upsertDeal(deal: GameDeal, nowIso: string = new Date().toISOString()): void {
+    const upsert = this.db.transaction(() => {
+      if (isSteamWeekend(deal)) this.observeWeekend(deal, nowIso);
+      this.db
+        .prepare(
+          `INSERT INTO deals (id, dedupe_key, data_json, first_seen_at, last_seen_at, ends_at, is_active)
+           VALUES (?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(id) DO UPDATE SET
+             dedupe_key = excluded.dedupe_key,
+             data_json = excluded.data_json,
+             last_seen_at = excluded.last_seen_at,
+             ends_at = excluded.ends_at,
+             is_active = excluded.is_active`,
+        )
+        .run(
+          deal.id,
+          deal.dedupeKey,
+          JSON.stringify(deal),
+          nowIso,
+          nowIso,
+          deal.endsAt,
+          deal.isActive ? 1 : 0,
+        );
+    });
+    upsert();
+  }
+
+  private observeWeekend(deal: GameDeal, nowIso: string): void {
+    const cached = this.db.prepare(
+      'SELECT campaign, ends_at, last_seen_at FROM free_weekend_campaigns WHERE deal_key = ?',
+    ).get(deal.dedupeKey) as WeekendCampaign | undefined;
+    // On upgrade, retain the legacy sent key for the current campaign.
+    const previous = cached ?? this.db.prepare(
+      'SELECT 0 AS campaign, ends_at, last_seen_at FROM deals WHERE id = ? AND dedupe_key = ?',
+    ).get(deal.id, deal.dedupeKey) as WeekendCampaign | undefined;
+
+    const now = Date.parse(nowIso);
+    const previousEnd = dateMs(previous?.ends_at ?? null);
+    const previousSeen = dateMs(previous?.last_seen_at ?? null);
+    const incomingEnd = dateMs(deal.endsAt);
+    const currentEnd = Number.isFinite(incomingEnd) ? deal.endsAt : null;
+    // Steam countdowns are rounded (sometimes to whole days), and feeds can
+    // temporarily disappear. Treat a later observation as a new campaign only
+    // after both the old deadline and last observation are safely in the past.
+    // Without a known deadline, require a longer gap instead of using each poll
+    // or a changing countdown as a new notification key.
+    const newCampaign = previous !== undefined &&
+      (!Number.isFinite(incomingEnd) || incomingEnd > now) &&
+      (Number.isFinite(previousEnd)
+        ? now - Math.max(previousEnd, previousSeen) >= DAY_MS
+        : now - previousSeen >= 7 * DAY_MS);
+
+    this.db.prepare(
+      `INSERT INTO free_weekend_campaigns (deal_key, campaign, ends_at, last_seen_at)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT(deal_key) DO UPDATE SET
+         campaign = excluded.campaign,
+         ends_at = excluded.ends_at,
+         last_seen_at = excluded.last_seen_at`,
+    ).run(
+      deal.dedupeKey,
+      (previous?.campaign ?? 0) + (newCampaign ? 1 : 0),
+      currentEnd ?? (newCampaign ? null : previous?.ends_at ?? null),
+      nowIso,
+    );
+  }
+
+  notificationKey(deal: GameDeal): string {
+    if (!isSteamWeekend(deal)) return deal.dedupeKey;
+    const row = this.db.prepare(
+      'SELECT campaign FROM free_weekend_campaigns WHERE deal_key = ?',
+    ).get(deal.dedupeKey) as { campaign: number } | undefined;
+    // Generation zero deliberately uses the old key to avoid re-notifying
+    // guilds that already received the same promotion before upgrading.
+    return row?.campaign ? `${deal.dedupeKey}:campaign:${row.campaign}` : deal.dedupeKey;
   }
 
   getActiveDeals(): GameDeal[] {

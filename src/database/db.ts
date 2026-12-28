@@ -50,6 +50,13 @@ export function runMigrations(db: SqliteDatabase): void {
 
     CREATE INDEX IF NOT EXISTS idx_sent_guild ON sent_notifications(guild_id);
 
+    CREATE TABLE IF NOT EXISTS free_weekend_campaigns (
+      deal_key TEXT PRIMARY KEY,
+      campaign INTEGER NOT NULL,
+      ends_at TEXT,
+      last_seen_at TEXT NOT NULL
+    );
+
     CREATE TABLE IF NOT EXISTS steam_cache (
       app_id INTEGER NOT NULL,
       cache_key TEXT NOT NULL,

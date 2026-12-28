@@ -56,6 +56,47 @@ describe('SQLite repositories', () => {
     db.close();
   });
 
+  it('keeps legacy notification history for the current Steam weekend after upgrade', () => {
+    const db = openDatabase(':memory:');
+    try {
+      const repo = new DealsRepo(db);
+      const sample = getSampleDeals().find((d) => d.dealType === 'free_weekend')!;
+      const weekend = { ...sample, endsAt: '2027-01-03T12:00:00Z' };
+      repo.upsertDeal(weekend, '2027-01-01T12:00:00Z');
+      repo.markSent('g1', weekend.dedupeKey, weekend.id, 'ch1', 'msg1');
+      // A database created before this fix has no persisted campaign rows.
+      db.exec('DELETE FROM free_weekend_campaigns');
+      repo.upsertDeal(weekend, '2027-01-02T12:00:00Z');
+      expect(repo.hasBeenSent('g1', repo.notificationKey(weekend))).toBe(true);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('uses a conservative gap for undated weekends and never rekeys ordinary giveaways', () => {
+    const db = openDatabase(':memory:');
+    try {
+      const repo = new DealsRepo(db);
+      const sample = getSampleDeals().find((d) => d.dealType === 'free_weekend')!;
+      const weekend = { ...sample, endsAt: null };
+      const [ordinary] = getSampleDeals();
+      repo.upsertDeal(weekend, '2027-01-01T12:00:00Z');
+      const original = repo.notificationKey(weekend);
+      repo.markSent('g1', original, weekend.id, 'ch1', 'msg1');
+      repo.upsertDeal(weekend, '2027-01-02T12:00:00Z');
+      expect(repo.notificationKey(weekend)).toBe(original);
+      repo.upsertDeal(weekend, '2027-01-10T12:00:00Z');
+      expect(repo.notificationKey(weekend)).not.toBe(original);
+      expect(repo.hasBeenSent('g1', repo.notificationKey(weekend))).toBe(false);
+
+      repo.upsertDeal(ordinary, '2027-01-01T12:00:00Z');
+      repo.upsertDeal(ordinary, '2027-02-01T12:00:00Z');
+      expect(repo.notificationKey(ordinary)).toBe(ordinary.dedupeKey);
+    } finally {
+      db.close();
+    }
+  });
+
   it('records provider health and totals in StatsRepo', () => {
     const db = openDatabase(':memory:');
     const stats = new StatsRepo(db);

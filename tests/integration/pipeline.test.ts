@@ -1,10 +1,14 @@
 import { describe, expect, it, vi } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { PermissionFlagsBits, type Client } from 'discord.js';
 import { openDatabase } from '../../src/database/db.js';
 import { DealsRepo } from '../../src/database/dealsRepo.js';
 import { GuildSettingsRepo } from '../../src/database/guildSettingsRepo.js';
 import { StatsRepo } from '../../src/database/statsRepo.js';
 import type { DealProvider } from '../../src/providers/base.js';
+import type { RawDeal } from '../../src/types/deal.js';
 import { DealAggregator } from '../../src/services/dealAggregator.js';
 import { Notifier } from '../../src/services/notifier.js';
 import { SteamEnricher } from '../../src/services/steamEnricher.js';
@@ -150,4 +154,77 @@ describe('end-to-end mocked pipeline', () => {
     expect(n2.skippedDuplicates).toBe(2);
     db.close();
   });
+  it('announces a new Steam weekend for the same app, but not countdown changes or restarts', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'weekend-campaign-'));
+    const dbPath = join(directory, 'deals.db');
+    let db = openDatabase(dbPath);
+    const send = vi.fn(async () => ({ id: 'message' }));
+    const mockClient = {
+      channels: {
+        fetch: async () => ({
+          isTextBased: () => true,
+          isDMBased: () => false,
+          guild: { members: { me: null } },
+          send,
+        }),
+      },
+    } as unknown as Client;
+    let offers: RawDeal[] = [];
+    const provider: DealProvider = {
+      name: 'steam_free_weekend',
+      fetchDeals: async () => offers,
+    };
+    const weekend = (endsAt: string | null): RawDeal => ({
+      provider: 'steam_free_weekend',
+      externalId: 'steam_fw:620',
+      title: 'Portal 2',
+      dealType: 'free_weekend',
+      source: 'steam',
+      platform: 'steam',
+      steamAppId: 620,
+      url: 'https://store.steampowered.com/app/620/',
+      endsAt,
+    });
+    const poll = async (now: string, items: RawDeal[]) => {
+      offers = items;
+      const dealsRepo = new DealsRepo(db);
+      const settingsRepo = new GuildSettingsRepo(db);
+      const aggregator = new DealAggregator([provider], { dealsRepo });
+      const notifier = new Notifier(mockClient, settingsRepo, dealsRepo, { spacingMs: 0 });
+      const result = await aggregator.run({
+        locale: 'en', steamRegion: 'us', now: new Date(now),
+      });
+      return notifier.dispatch(result.deals);
+    };
+
+    try {
+      new GuildSettingsRepo(db).patch('guild-1', {
+        channelId: 'ch-main',
+        freeWeekendChannelId: 'ch-weekend',
+        filters: { onlySteamPlusOne: false },
+      });
+      const first = weekend('2027-01-03T12:00:00Z');
+      expect((await poll('2027-01-01T12:00:00Z', [first])).sent).toBe(1);
+      expect((await poll('2027-01-01T13:00:00Z', [weekend('2027-01-03T12:15:00Z')])).sent).toBe(0);
+      // Temporary disappearance and missing deadline do not reset the key.
+      expect((await poll('2027-01-02T12:00:00Z', [])).sent).toBe(0);
+      expect((await poll('2027-01-02T13:00:00Z', [weekend(null)])).sent).toBe(0);
+      // The rounded deadline can move even just after the old estimate.
+      expect((await poll('2027-01-03T13:00:00Z', [weekend('2027-01-03T18:00:00Z')])).sent).toBe(0);
+      expect((await poll('2027-01-04T20:00:00Z', [])).sent).toBe(0);
+      db.close();
+      db = openDatabase(dbPath);
+
+      const second = weekend('2027-02-07T12:00:00Z');
+      expect((await poll('2027-02-05T12:00:00Z', [second])).sent).toBe(1);
+      db.close();
+      db = openDatabase(dbPath);
+      expect((await poll('2027-02-05T13:00:00Z', [weekend('2027-02-07T12:20:00Z')])).sent).toBe(0);
+      expect(send).toHaveBeenCalledTimes(2);
+    } finally {
+      db.close();
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
 });

@@ -49,7 +49,8 @@ export class Notifier {
           continue;
         }
 
-        if (this.dealsRepo.hasBeenSent(settings.guildId, deal.dedupeKey)) {
+        const notificationKey = this.dealsRepo.notificationKey(deal);
+        if (this.dealsRepo.hasBeenSent(settings.guildId, notificationKey)) {
           result.skippedDuplicates++;
           continue;
         }
@@ -94,7 +95,7 @@ export class Notifier {
 
           this.dealsRepo.markSent(
             settings.guildId,
-            deal.dedupeKey,
+            notificationKey,
             deal.id,
             targetChannelId,
             message.id ?? null,
