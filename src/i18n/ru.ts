@@ -24,6 +24,9 @@ export interface Translations {
     achievements: (count: number) => string;
     reviews: (pct: number, count: string) => string;
     claimButton: string;
+    redditButton: string;
+    ggDealsButton: string;
+    storeHubButton: (name: string) => string;
     steamButton: string;
     steamDbButton: string;
   };
@@ -127,6 +130,9 @@ export const ru: Translations = {
     achievements: (count) => `🏆 Достижения: ${count}`,
     reviews: (pct, count) => `${pct}% положительных (${count})`,
     claimButton: '🎁 Забрать раздачу',
+    redditButton: '💬 Тред на Reddit',
+    ggDealsButton: '📰 Инструкция на GG.deals',
+    storeHubButton: (name) => `🔗 Сайт ${name}`,
     steamButton: '🎮 Страница Steam',
     steamDbButton: '📊 SteamDB',
   },

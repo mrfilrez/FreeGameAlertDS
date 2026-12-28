@@ -207,7 +207,7 @@ describe('providers (mocked HTTP)', () => {
     expect(deals[0].attribution).toBe('GamerPower.com');
   });
 
-  it('CheapSharkProvider captures 100% off Fanatical Steam keys', async () => {
+  it('CheapSharkProvider captures 100% off Fanatical Steam keys and ignores cross-store steamAppID for Epic', async () => {
     const fetchFn = (async () =>
       mockJsonResponse([
         {
@@ -219,6 +219,16 @@ describe('providers (mocked HTTP)', () => {
           savings: '100.000000',
           steamAppID: '412020',
           thumb: 'https://example.com/t.jpg',
+        },
+        {
+          dealID: 'epic-mv3',
+          title: 'Monument Valley 3',
+          storeID: '25',
+          salePrice: '0.00',
+          normalPrice: '14.99',
+          savings: '100.000000',
+          steamAppID: '3132930',
+          thumb: 'https://cdn1.epicgames.com/mv3.png',
         },
         {
           dealID: 'def',
@@ -236,14 +246,21 @@ describe('providers (mocked HTTP)', () => {
       now: fixedNow,
       fetchFn,
     });
-    expect(deals).toHaveLength(1);
+    expect(deals).toHaveLength(2);
     expect(deals[0].source).toBe('fanatical');
     expect(deals[0].platform).toBe('steam');
     expect(deals[0].dealType).toBe('steam_key');
     expect(deals[0].steamAppId).toBe(412020);
+
+    expect(deals[1].source).toBe('epic');
+    expect(deals[1].platform).toBe('epic');
+    expect(deals[1].dealType).toBe('free_to_keep');
+    expect(deals[1].steamAppId).toBeNull();
+    expect(deals[1].storeUrl).toBeNull();
+    expect(deals[1].imageUrl).toBe('https://cdn1.epicgames.com/mv3.png');
   });
 
-  it('BlueskyFgfProvider parses [Platform] (Type) posts and ignores commentary', async () => {
+  it('BlueskyFgfProvider parses [Platform] (Type) posts, labels Reddit-only Steam posts as other, and skips posts >24h old', async () => {
     const fetchFn = (async () =>
       mockJsonResponse({
         feed: [
@@ -253,6 +270,24 @@ describe('providers (mocked HTTP)', () => {
               record: {
                 text: '[Steam] (Game) Fast Taxi Driver is free! https://store.steampowered.com/app/123456/',
                 createdAt: '2026-12-27T14:30:00Z',
+              },
+            },
+          },
+          {
+            post: {
+              uri: 'at://reddit-only',
+              record: {
+                text: '[Steam] (Game) Prey is free! https://redd.it/1yrwsi4',
+                createdAt: '2026-12-28T06:00:00Z',
+              },
+            },
+          },
+          {
+            post: {
+              uri: 'at://stale',
+              record: {
+                text: '[Steam] (Game) Old Drop is free! https://redd.it/old123',
+                createdAt: '2026-12-25T10:00:00Z',
               },
             },
           },
@@ -274,19 +309,31 @@ describe('providers (mocked HTTP)', () => {
       now: fixedNow,
       fetchFn,
     });
-    expect(deals).toHaveLength(1);
+    expect(deals).toHaveLength(2);
     expect(deals[0].title).toBe('Fast Taxi Driver');
     expect(deals[0].steamAppId).toBe(123456);
     expect(deals[0].platform).toBe('steam');
+    expect(deals[0].source).toBe('steam');
+
+    expect(deals[1].title).toBe('Prey');
+    expect(deals[1].platform).toBe('steam');
+    expect(deals[1].source).toBe('other');
+    expect(deals[1].sourceName).toBe('r/FreeGameFindings (Reddit)');
+    expect(deals[1].dealType).toBe('steam_key');
   });
 
-  it('GgDealsRssProvider extracts Lenovo drops and skips Epic clickbait', async () => {
+  it('GgDealsRssProvider extracts Lenovo drops, skips Epic clickbait, and drops posts >36h old', async () => {
     const xml = `<rss><channel>
       <item>
         <title>FREE Prey Steam key drop is now live on Lenovo Gaming (updated)</title>
         <link>https://gg.deals/freebie/prey-lenovo/</link>
         <pubDate>Mon, 28 Dec 2026 10:00:00 +0000</pubDate>
         <description><![CDATA[<img src="https://img.gg.deals/prey.jpg" /><p>Grab Prey free!</p>]]></description>
+      </item>
+      <item>
+        <title>FREE OldGame Steam key drop is now live on Lenovo Gaming</title>
+        <link>https://gg.deals/freebie/oldgame-lenovo/</link>
+        <pubDate>Wed, 23 Dec 2026 10:00:00 +0000</pubDate>
       </item>
       <item>
         <title>Epic's twelfth mystery freebie (December 27) is an award-winning game!</title>

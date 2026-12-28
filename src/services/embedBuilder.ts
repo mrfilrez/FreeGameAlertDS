@@ -158,6 +158,22 @@ function buildFooterText(deal: GameDeal, settings: GuildSettings, t: Translation
   return truncateText(parts.join(' • '), 2000);
 }
 
+const SOURCE_HUB_URLS: Partial<Record<GameDeal['source'], string>> = {
+  lenovo: 'https://gaming.lenovo.com/',
+  fanatical: 'https://www.fanatical.com/en/',
+  alienware: 'https://na.alienwarearena.com/',
+  humble: 'https://www.humblebundle.com/',
+  indiegala: 'https://freebies.indiegala.com/',
+};
+
+function getHost(url: string): string {
+  try {
+    return new URL(url).hostname.toLowerCase();
+  } catch {
+    return '';
+  }
+}
+
 function buildButtons(
   deal: GameDeal,
   settings: GuildSettings,
@@ -171,16 +187,44 @@ function buildButtons(
     : isValidHttpUrl(deal.url)
       ? deal.url
       : null;
+
+  let isAggregatorClaim = false;
   if (claimUrl) {
+    const host = getHost(claimUrl);
+    const isReddit =
+      host === 'redd.it' ||
+      host.endsWith('.redd.it') ||
+      host === 'reddit.com' ||
+      host.endsWith('.reddit.com');
+    const isGgDeals = host === 'gg.deals' || host.endsWith('.gg.deals');
+    const isGamerPower = host === 'gamerpower.com' || host.endsWith('.gamerpower.com');
+    isAggregatorClaim = isReddit || isGgDeals || isGamerPower;
+
+    const primaryLabel = isReddit
+      ? t.labels.redditButton
+      : isGgDeals
+        ? t.labels.ggDealsButton
+        : t.labels.claimButton;
+
     row.addComponents(
       new ButtonBuilder()
         .setStyle(ButtonStyle.Link)
-        .setLabel(truncateText(t.labels.claimButton, 80))
+        .setLabel(truncateText(primaryLabel, 80))
         .setURL(claimUrl),
     );
   }
 
-  if (deal.steamAppId) {
+  const hubUrl = isAggregatorClaim ? SOURCE_HUB_URLS[deal.source] : undefined;
+  if (hubUrl && hubUrl !== claimUrl) {
+    row.addComponents(
+      new ButtonBuilder()
+        .setStyle(ButtonStyle.Link)
+        .setLabel(truncateText(t.labels.storeHubButton(SOURCE_META[deal.source].name), 80))
+        .setURL(hubUrl),
+    );
+  }
+
+  if (deal.steamAppId && deal.platform === 'steam') {
     const steamUrl = `https://store.steampowered.com/app/${deal.steamAppId}/`;
     if (claimUrl !== steamUrl) {
       row.addComponents(
@@ -298,7 +342,9 @@ export function renderDealMessage(
     if (f.showOldPrice) safeAddField(embed, t.labels.oldPrice, formatPriceText(deal, t), true);
     if (f.showSource) safeAddField(embed, t.labels.source, sourceLabel, true);
     if (f.showPlatform) safeAddField(embed, t.labels.platform, platLabel, true);
-    if (f.showPlusOne) safeAddField(embed, t.labels.plusOne, formatPlusOneText(deal, t, true), false);
+    if (f.showPlusOne && deal.platform === 'steam') {
+      safeAddField(embed, t.labels.plusOne, formatPlusOneText(deal, t, true), false);
+    }
     if (f.showSteamRating && deal.steam?.reviewPercent != null) {
       const cnt = (deal.steam.reviewCount ?? 0).toLocaleString(
         settings.locale === 'ru' ? 'ru-RU' : 'en-US',
@@ -328,7 +374,9 @@ export function renderDealMessage(
     if (f.showOldPrice) safeAddField(embed, t.labels.oldPrice, formatPriceText(deal, t), true);
     if (f.showSource) safeAddField(embed, t.labels.source, sourceLabel, true);
     if (f.showPlatform) safeAddField(embed, t.labels.platform, platLabel, true);
-    if (f.showPlusOne) safeAddField(embed, t.labels.plusOne, formatPlusOneText(deal, t, true), false);
+    if (f.showPlusOne && deal.platform === 'steam') {
+      safeAddField(embed, t.labels.plusOne, formatPlusOneText(deal, t, true), false);
+    }
     if (f.showEndTime) safeAddField(embed, t.labels.endsAt, formatEndTimeText(deal, t), false);
     if (f.showSteamRating && deal.steam?.reviewPercent != null) {
       const cnt = (deal.steam.reviewCount ?? 0).toLocaleString(

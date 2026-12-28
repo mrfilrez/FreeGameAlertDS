@@ -114,4 +114,85 @@ describe('DealAggregator', () => {
     expect(res.deals).toHaveLength(2);
     expect(res.deals.map((d) => d.source).sort()).toEqual(['fanatical', 'lenovo']);
   });
+
+  it('merges Reddit-only Bluesky Steam deal with GG.deals Lenovo drop, upgrading source and URL', async () => {
+    const bsky: DealProvider = {
+      name: 'bluesky_fgf',
+      fetchDeals: async () => [
+        {
+          provider: 'bluesky_fgf',
+          externalId: 'bsky:prey',
+          title: 'Prey',
+          dealType: 'steam_key',
+          source: 'other',
+          sourceName: 'r/FreeGameFindings (Reddit)',
+          platform: 'steam',
+          url: 'https://redd.it/1yrwsi4',
+          directUrl: 'https://redd.it/1yrwsi4',
+        },
+      ],
+    };
+
+    const gg: DealProvider = {
+      name: 'ggdeals_rss',
+      fetchDeals: async () => [
+        {
+          provider: 'ggdeals_rss',
+          externalId: 'gg:prey',
+          title: 'Prey',
+          dealType: 'steam_key',
+          source: 'lenovo',
+          sourceName: 'Lenovo Gaming',
+          platform: 'steam',
+          url: 'https://gg.deals/freebie/prey-lenovo/',
+          directUrl: 'https://gg.deals/freebie/prey-lenovo/',
+        },
+      ],
+    };
+
+    const res = await new DealAggregator([bsky, gg]).run({
+      locale: 'ru',
+      steamRegion: 'ua',
+      now: new Date('2026-12-28T12:00:00Z'),
+    });
+
+    expect(res.deals).toHaveLength(1);
+    expect(res.deals[0].source).toBe('lenovo');
+    expect(res.deals[0].sourceName).toBe('Lenovo Gaming');
+    expect(res.deals[0].dealType).toBe('steam_key');
+    expect(res.deals[0].directUrl).toBe('https://gg.deals/freebie/prey-lenovo/');
+    expect(res.deals[0].providers.sort()).toEqual(['bluesky_fgf', 'ggdeals_rss']);
+  });
+
+  it('enforces Epic invariant preventing any provider from producing epic+steam deal', async () => {
+    const badProvider: DealProvider = {
+      name: 'cheapshark',
+      fetchDeals: async () => [
+        {
+          provider: 'cheapshark',
+          externalId: 'cs:bad',
+          title: 'Monument Valley 3',
+          dealType: 'steam_key',
+          source: 'epic',
+          platform: 'steam',
+          steamAppId: 3132930,
+          storeUrl: 'https://store.steampowered.com/app/3132930/',
+          url: 'https://www.cheapshark.com/redirect?dealID=bad',
+        },
+      ],
+    };
+
+    const res = await new DealAggregator([badProvider]).run({
+      locale: 'ru',
+      steamRegion: 'ua',
+      now: new Date('2026-12-28T12:00:00Z'),
+    });
+
+    expect(res.deals).toHaveLength(1);
+    expect(res.deals[0].source).toBe('epic');
+    expect(res.deals[0].platform).toBe('epic');
+    expect(res.deals[0].dealType).toBe('free_to_keep');
+    expect(res.deals[0].steamAppId).toBeNull();
+    expect(res.deals[0].storeUrl).toBeNull();
+  });
 });

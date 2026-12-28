@@ -108,4 +108,40 @@ describe('embedBuilder', () => {
     expect(lootFields).toContain('❌ Нет (+0)');
     expect(lootFields).not.toContain('❔ Не проверено');
   });
+
+  it('omits +1 field and Steam/SteamDB buttons on non-Steam detailed and gamer embeds', () => {
+    for (const style of ['detailed', 'gamer'] as const) {
+      const s = { ...createDefaultGuildSettings('g1'), embedStyle: style };
+      const msg = renderDealMessage({ ...epicFree, steamAppId: 3132930 }, s);
+      const fieldsJson = JSON.stringify(msg.embeds[0].toJSON().fields ?? []);
+      expect(fieldsJson).not.toContain('+1 к значку коллекционера');
+      expect(msg.components[0].components).toHaveLength(1);
+    }
+  });
+
+  it('shows Reddit label for redd.it links and GG.deals label plus Lenovo hub button for Lenovo deals', () => {
+    const s = createDefaultGuildSettings('g1');
+
+    const redditMsg = renderDealMessage(
+      { ...fanaticalKey, source: 'other', url: 'https://redd.it/1yrwsi4', directUrl: 'https://redd.it/1yrwsi4' },
+      s,
+    );
+    const redditBtns = redditMsg.components[0].components.map((c) => c.toJSON() as { label?: string; url?: string });
+    expect(redditBtns[0].label).toBe('💬 Тред на Reddit');
+
+    const lenovoMsg = renderDealMessage(
+      {
+        ...fanaticalKey,
+        source: 'lenovo',
+        sourceName: 'Lenovo Gaming',
+        url: 'https://gg.deals/freebie/prey-lenovo/',
+        directUrl: 'https://gg.deals/freebie/prey-lenovo/',
+      },
+      s,
+    );
+    const lenovoBtns = lenovoMsg.components[0].components.map((c) => c.toJSON() as { label?: string; url?: string });
+    expect(lenovoBtns[0].label).toBe('📰 Инструкция на GG.deals');
+    expect(lenovoBtns[1].label).toBe('🔗 Сайт Lenovo Gaming');
+    expect(lenovoBtns[1].url).toBe('https://gaming.lenovo.com/');
+  });
 });

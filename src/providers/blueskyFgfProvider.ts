@@ -35,7 +35,7 @@ interface BskyFeedResponse {
 }
 
 const FGF_PATTERN = /^\s*\[([^\]]+)\]\s*\(([^)]+)\)\s*(.+?)\s+is\s+free!/i;
-const MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+const MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
 function extractLinks(post: NonNullable<BskyFeedResponse['feed']>[number]['post']): string[] {
   const links: string[] = [];
@@ -106,21 +106,28 @@ export class BlueskyFgfProvider implements DealProvider {
       const detectedTextSource =
         detectSourceFromText(text) ?? detectSourceFromText(rawBracketPlatform);
 
+      const thirdPartyTextSource =
+        detectedTextSource && detectedTextSource !== 'steam'
+          ? detectedTextSource
+          : null;
+
       const source: DealSource =
         detectedUrlSource ??
-        (detectedTextSource && detectedTextSource !== 'steam'
-          ? detectedTextSource
-          : platform === 'epic'
-            ? 'epic'
-            : platform === 'gog'
-              ? 'gog'
-              : platform === 'itchio'
-                ? 'itchio'
-                : platform === 'ubisoft'
-                  ? 'ubisoft'
-                  : platform === 'steam'
-                    ? 'steam'
-                    : 'other');
+        thirdPartyTextSource ??
+        (platform === 'epic'
+          ? 'epic'
+          : platform === 'gog'
+            ? 'gog'
+            : platform === 'itchio'
+              ? 'itchio'
+              : platform === 'ubisoft'
+                ? 'ubisoft'
+                : 'other');
+
+      const sourceName =
+        source === 'other' && !nonRedditLink && /redd\.it|reddit\.com/i.test(primaryUrl)
+          ? 'r/FreeGameFindings (Reddit)'
+          : (SOURCE_META[source]?.name ?? 'Other Store');
 
       const typeLower = rawParenType.toLowerCase();
       let dealType: DealType;
@@ -155,7 +162,7 @@ export class BlueskyFgfProvider implements DealProvider {
         description: post?.embed?.external?.description ?? null,
         dealType,
         source,
-        sourceName: SOURCE_META[source]?.name ?? 'Other Store',
+        sourceName,
         platform,
         url: primaryUrl,
         directUrl: nonRedditLink ?? primaryUrl,

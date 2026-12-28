@@ -35,8 +35,60 @@ export function buildDedupeKey(raw: RawDeal): string {
   return `${raw.platform}:${norm}:${group}`;
 }
 
+const THIRD_PARTY_KEY_SOURCES = new Set([
+  'fanatical',
+  'lenovo',
+  'alienware',
+  'humble',
+  'indiegala',
+]);
+
+function urlQualityScore(url: string): number {
+  if (!isValidHttpUrl(url)) return 0;
+  const host = new URL(url).hostname.toLowerCase();
+  if (
+    host === 'redd.it' ||
+    host.endsWith('.redd.it') ||
+    host === 'reddit.com' ||
+    host.endsWith('.reddit.com') ||
+    host === 'bsky.app' ||
+    host.endsWith('.bsky.app')
+  ) {
+    return 1;
+  }
+  if (isAggregatorUrl(url)) {
+    return 2;
+  }
+  return 3;
+}
+
 function rawToGameDeal(raw: RawDeal): GameDeal {
-  const dedupeKey = buildDedupeKey(raw);
+  let platform = raw.platform;
+  let dealType = raw.dealType;
+  let steamAppId = raw.steamAppId ?? null;
+  let storeUrl = raw.storeUrl ?? null;
+
+  // Enforce invariant: native non-Steam storefronts can never be Steam keys.
+  if (raw.source === 'epic') {
+    if (platform !== 'epic' && platform !== 'mobile') platform = 'epic';
+    if (dealType === 'steam_key') dealType = 'free_to_keep';
+    steamAppId = null;
+    if (storeUrl && /store\.steampowered\.com/i.test(storeUrl)) storeUrl = null;
+  } else if (raw.source === 'gog' || raw.source === 'ubisoft' || raw.source === 'itchio') {
+    platform = raw.source;
+    if (dealType === 'steam_key') dealType = 'free_to_keep';
+    steamAppId = null;
+    if (storeUrl && /store\.steampowered\.com/i.test(storeUrl)) storeUrl = null;
+  }
+
+  const sanitizedRaw: RawDeal = {
+    ...raw,
+    platform,
+    dealType,
+    steamAppId,
+    storeUrl,
+  };
+  const dedupeKey = buildDedupeKey(sanitizedRaw);
   const id = crypto.createHash('sha1').update(dedupeKey).digest('hex').slice(0, 16);
   return {
     id,
@@ -45,13 +97,13 @@ function rawToGameDeal(raw: RawDeal): GameDeal {
     normalizedTitle: normalizeTitle(raw.title),
     description: raw.description?.trim() || null,
     instructions: raw.instructions?.trim() || null,
-    dealType: raw.dealType,
+    dealType,
     source: raw.source,
     sourceName: raw.sourceName ?? SOURCE_META[raw.source]?.name ?? 'Other Store',
-    platform: raw.platform,
+    platform,
     url: raw.url,
     directUrl: raw.directUrl ?? raw.url,
-    storeUrl: raw.storeUrl ?? null,
+    storeUrl,
     imageUrl: isValidHttpUrl(raw.imageUrl) ? raw.imageUrl : null,
     thumbnailUrl: isValidHttpUrl(raw.thumbnailUrl) ? raw.thumbnailUrl : null,
     originalPriceText: raw.originalPriceText ?? null,
@@ -60,7 +112,7 @@ function rawToGameDeal(raw: RawDeal): GameDeal {
     startsAt: raw.startsAt ?? null,
     endsAt: raw.endsAt ?? null,
     publishedAt: raw.publishedAt ?? null,
-    steamAppId: raw.steamAppId ?? null,
+    steamAppId,
     steam: null,
     providers: [raw.provider],
     attribution: raw.attribution ?? null,
@@ -69,22 +121,34 @@ function rawToGameDeal(raw: RawDeal): GameDeal {
 }
 
 function pickBetterUrl(current: string, incoming: string): string {
-  const currAgg = isAggregatorUrl(current);
-  const incAgg = isAggregatorUrl(incoming);
-  if (currAgg && !incAgg) return incoming;
+  const currScore = urlQualityScore(current);
+  const incScore = urlQualityScore(incoming);
+  if (incScore > currScore) return incoming;
   return current;
 }
 
-export function mergeDeals(existing: GameDeal, incoming: GameDeal): GameDeal {
-  const preferSource =
-    existing.source === 'other' && incoming.source !== 'other'
-      ? incoming.source
-      : existing.source;
+function shouldPreferIncomingSource(existing: GameDeal, incoming: GameDeal): boolean {
+  if (existing.source === 'other' && incoming.source !== 'other') {
+    return true;
+  }
+  const existingIsGenericSteam =
+    existing.source === 'steam' &&
+    !existing.providers.includes('steam_store') &&
+    !existing.providers.includes('steam_free_weekend');
 
-  const preferSourceName =
-    existing.source === 'other' && incoming.source !== 'other'
-      ? incoming.sourceName
-      : existing.sourceName;
+  if (
+    THIRD_PARTY_KEY_SOURCES.has(incoming.source) &&
+    (existing.source === 'other' || existingIsGenericSteam)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function mergeDeals(existing: GameDeal, incoming: GameDeal): GameDeal {
+  const useIncomingSource = shouldPreferIncomingSource(existing, incoming);
+  const preferSource = useIncomingSource ? incoming.source : existing.source;
+  const preferSourceName = useIncomingSource ? incoming.sourceName : existing.sourceName;
 
   const description =
     !existing.description
@@ -199,23 +263,29 @@ export class DealAggregator {
       }
     }
 
-    let merged = [...map.values()];
+    const merged = [...map.values()];
 
-    // Also merge secondary Steam deals that match by normalizedTitle when one lacked steamAppId
-    const byNorm = new Map<string, GameDeal>();
+    // Also merge secondary Steam deals matching by normalizedTitle + dealTypeGroup
+    // when sources match OR one side is generic ('other' / non-official 'steam')
+    // while keeping distinct third-party stores (e.g. Fanatical vs Lenovo) separate.
     const finalList: GameDeal[] = [];
     for (const d of merged) {
       if (d.platform === 'steam') {
-        const key = `${d.normalizedTitle}:${dealTypeGroup(d.dealType)}:${d.source}`;
-        const prev = byNorm.get(key);
-        if (prev) {
-          const combined = mergeDeals(prev, d);
-          byNorm.set(key, combined);
-          const idx = finalList.indexOf(prev);
-          if (idx !== -1) finalList[idx] = combined;
+        const dGroup = dealTypeGroup(d.dealType);
+        const matchIdx = finalList.findIndex((existing) => {
+          if (existing.platform !== 'steam') return false;
+          if (existing.normalizedTitle !== d.normalizedTitle) return false;
+          if (dealTypeGroup(existing.dealType) !== dGroup) return false;
+          if (existing.source === d.source) return true;
+          if (shouldPreferIncomingSource(existing, d)) return true;
+          if (shouldPreferIncomingSource(d, existing)) return true;
+          return false;
+        });
+
+        if (matchIdx !== -1) {
+          finalList[matchIdx] = mergeDeals(finalList[matchIdx], d);
           continue;
         }
-        byNorm.set(key, d);
       }
       finalList.push(d);
     }

@@ -348,9 +348,9 @@ export class SteamEnricher {
     let reviewPercent: number | null = null;
     let reviewCount: number | null = null;
     let reviewSummaryText: string | null = null;
-    const revMatch = html.match(
-      /(\d{1,3})%\s+of\s+the\s+([\d,]+)\s+user\s+reviews/i,
-    );
+    const revMatch =
+      html.match(/(\d{1,3})%\s+of\s+the\s+([\d,]+)\s+user\s+reviews\s+for\s+this\s+game/i) ??
+      html.match(/(\d{1,3})%\s+of\s+the\s+([\d,]+)\s+user\s+reviews/i);
     if (revMatch) {
       reviewPercent = Number.parseInt(revMatch[1], 10);
       reviewCount = Number.parseInt(revMatch[2].replace(/,/g, ''), 10);
@@ -486,10 +486,19 @@ export class SteamEnricher {
         continue;
       }
 
-      // Refine dealType if Steam reveals it's actually a DLC
+      // Refine dealType if Steam reveals it's actually a DLC or an external key for a paid game
       let dealType = deal.dealType;
       if (enrichment.appType.toLowerCase() === 'dlc' && dealType !== 'loot') {
         dealType = 'dlc';
+      } else if (
+        dealType === 'free_to_keep' &&
+        deal.source === 'other' &&
+        enrichment.appType.toLowerCase() === 'game' &&
+        enrichment.discountPercent !== null &&
+        enrichment.discountPercent < 100 &&
+        !enrichment.isFreeToPlay
+      ) {
+        dealType = 'steam_key';
       }
 
       const updatedPlusOne = evaluateSteamPlusOne({
@@ -519,6 +528,9 @@ export class SteamEnricher {
           : finalEnrichment.promoEndsAt) ??
         null;
 
+      const preferSteamHeader =
+        !deal.imageUrl || /img\.gg\.deals/i.test(deal.imageUrl);
+
       output[idx] = {
         ...deal,
         dealType,
@@ -528,7 +540,9 @@ export class SteamEnricher {
           finalEnrichment.shortDescription && finalEnrichment.shortDescription.length > 20
             ? finalEnrichment.shortDescription
             : deal.description,
-        imageUrl: deal.imageUrl ?? finalEnrichment.headerImage,
+        imageUrl: preferSteamHeader
+          ? (finalEnrichment.headerImage ?? deal.imageUrl)
+          : deal.imageUrl,
         originalPriceText: deal.originalPriceText ?? finalEnrichment.originalPriceText,
         endsAt,
         steam: finalEnrichment,

@@ -244,4 +244,67 @@ describe('SteamEnricher prioritization', () => {
     expect(requestedUrls.some((u) => u.includes('111111'))).toBe(false);
     expect(requestedUrls.some((u) => u.includes('480490'))).toBe(true);
   });
+
+  it('picks all-time reviews for this game over last 30 days and replaces img.gg.deals banner with clean Steam header', async () => {
+    const fetchFn = (async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.includes('appdetails?appids=480490')) {
+        return new Response(
+          JSON.stringify({
+            '480490': {
+              success: true,
+              data: {
+                type: 'game',
+                name: 'Prey',
+                is_free: false,
+                header_image: 'https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/480490/header.jpg',
+                price_overview: { initial: 2999, final: 599, discount_percent: 80, initial_formatted: '$29.99' },
+              },
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(
+        '<html><span class="game_review_summary positive">Very Positive</span> 92% of the 176 user reviews in the last 30 days are positive. 91% of the 22,596 user reviews for this game are positive.</html>',
+        { status: 200 },
+      );
+    }) as typeof fetch;
+
+    const deal: GameDeal = {
+      id: 'd-prey',
+      dedupeKey: 'k-prey',
+      title: 'Prey',
+      normalizedTitle: 'prey',
+      description: null,
+      instructions: null,
+      dealType: 'free_to_keep',
+      source: 'other',
+      sourceName: 'r/FreeGameFindings (Reddit)',
+      platform: 'steam',
+      url: 'https://gg.deals/freebie/prey-lenovo/',
+      directUrl: 'https://gg.deals/freebie/prey-lenovo/',
+      storeUrl: null,
+      imageUrl: 'https://img.gg.deals/prey_banner.jpg',
+      thumbnailUrl: null,
+      originalPriceText: null,
+      originalPriceUsd: null,
+      discountPercent: null,
+      startsAt: null,
+      endsAt: null,
+      publishedAt: null,
+      steamAppId: 480490,
+      steam: null,
+      providers: ['ggdeals_rss'],
+      attribution: null,
+      isActive: true,
+    };
+
+    const [out] = await new SteamEnricher({ fetchFn, delayMs: 0 }).enrichDeals([deal]);
+    expect(out.steam?.reviewPercent).toBe(91);
+    expect(out.steam?.reviewCount).toBe(22596);
+    expect(out.imageUrl).toContain('steamstatic.com');
+    expect(out.dealType).toBe('steam_key');
+    expect(out.steam?.plusOne.status).toBe('yes');
+  });
 });

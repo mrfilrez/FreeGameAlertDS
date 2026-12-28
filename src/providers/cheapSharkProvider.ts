@@ -52,22 +52,33 @@ export class CheapSharkProvider implements DealProvider {
       if (!Number.isFinite(savings) || savings < 99.9) continue;
 
       const source: DealSource = STORE_MAP[d.storeID] ?? 'other';
-      const steamAppId =
+      const parsedSteamAppId =
         d.steamAppID && /^\d+$/.test(d.steamAppID)
           ? Number.parseInt(d.steamAppID, 10)
           : null;
 
       let platform: TargetPlatform = 'other';
-      if (steamAppId || source === 'steam') platform = 'steam';
-      else if (source === 'epic') platform = 'epic';
-      else if (source === 'gog') platform = 'gog';
-      else if (source === 'ubisoft') platform = 'ubisoft';
-      else if (source === 'indiegala') platform = 'drm_free';
+      let dealType: DealType = 'free_to_keep';
+      let steamAppId: number | null = null;
 
-      const dealType: DealType =
-        platform === 'steam' && source !== 'steam'
-          ? 'steam_key'
-          : 'free_to_keep';
+      if (source === 'epic' || source === 'gog' || source === 'ubisoft') {
+        // Never attach CheapShark's cross-store steamAppID to native non-Steam storefront deals!
+        platform = source;
+        dealType = 'free_to_keep';
+        steamAppId = null;
+      } else if (source === 'steam') {
+        platform = 'steam';
+        dealType = 'free_to_keep';
+        steamAppId = parsedSteamAppId;
+      } else {
+        platform = parsedSteamAppId
+          ? 'steam'
+          : source === 'indiegala'
+            ? 'drm_free'
+            : 'other';
+        dealType = platform === 'steam' ? 'steam_key' : 'free_to_keep';
+        steamAppId = platform === 'steam' ? parsedSteamAppId : null;
+      }
 
       const redirectUrl = `https://www.cheapshark.com/redirect?dealID=${encodeURIComponent(d.dealID)}`;
       const steamUrl = steamAppId

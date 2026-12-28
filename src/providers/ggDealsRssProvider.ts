@@ -16,7 +16,7 @@ interface RssItem {
   guid?: string | { '#text'?: string };
 }
 
-const MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+const MAX_AGE_MS = 36 * 60 * 60 * 1000;
 
 function extractImageFromHtml(html?: string): string | null {
   if (!html) return null;
