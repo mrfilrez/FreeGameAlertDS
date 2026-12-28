@@ -1,0 +1,312 @@
+import { describe, expect, it } from 'vitest';
+import { BlueskyFgfProvider } from '../../src/providers/blueskyFgfProvider.js';
+import { CheapSharkProvider } from '../../src/providers/cheapSharkProvider.js';
+import { EpicProvider } from '../../src/providers/epicProvider.js';
+import { GamerPowerProvider } from '../../src/providers/gamerPowerProvider.js';
+import { GgDealsRssProvider } from '../../src/providers/ggDealsRssProvider.js';
+import { SteamFreeWeekendProvider } from '../../src/providers/steamFreeWeekendProvider.js';
+import { SteamStoreProvider } from '../../src/providers/steamStoreProvider.js';
+
+function mockJsonResponse(data: unknown, status = 200): Response {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+function mockTextResponse(text: string, status = 200, headers: Record<string, string> = {}): Response {
+  return new Response(text, { status, headers });
+}
+
+describe('providers (mocked HTTP)', () => {
+  const fixedNow = new Date('2026-12-28T12:00:00Z');
+
+  it('EpicProvider extracts active discountPercentage===0 offers and skips mystery placeholders', async () => {
+    const fetchFn = (async () =>
+      mockJsonResponse({
+        data: {
+          Catalog: {
+            searchStore: {
+              elements: [
+                {
+                  id: 'mv3',
+                  title: 'Monument Valley 3',
+                  description: 'Puzzle game',
+                  productSlug: 'monument-valley-3',
+                  keyImages: [{ type: 'OfferImageWide', url: 'https://cdn.epicgames.com/mv3.png' }],
+                  price: { totalPrice: { originalPrice: 1499, fmtPrice: { originalPrice: '$14.99' } } },
+                  promotions: {
+                    promotionalOffers: [
+                      {
+                        promotionalOffers: [
+                          {
+                            startDate: '2026-12-27T16:00:00.000Z',
+                            endDate: '2026-12-29T16:00:00.000Z',
+                            discountSetting: { discountPercentage: 0 },
+                          },
+                        ],
+                      },
+                    ],
+                  },
+                },
+                {
+                  id: 'myst',
+                  title: 'Mystery Game 13 - Holiday Sale 2026',
+                  promotions: {
+                    promotionalOffers: [
+                      {
+                        promotionalOffers: [
+                          {
+                            startDate: '2026-12-27T16:00:00.000Z',
+                            endDate: '2026-12-29T16:00:00.000Z',
+                            discountSetting: { discountPercentage: 0 },
+                          },
+                        ],
+                      },
+                    ],
+                  },
+                },
+                {
+                  id: 'paid',
+                  title: 'Half Off Game',
+                  promotions: {
+                    promotionalOffers: [
+                      {
+                        promotionalOffers: [
+                          {
+                            startDate: '2026-12-27T16:00:00.000Z',
+                            endDate: '2026-12-29T16:00:00.000Z',
+                            discountSetting: { discountPercentage: 50 },
+                          },
+                        ],
+                      },
+                    ],
+                  },
+                },
+              ],
+            },
+          },
+        },
+      })) as typeof fetch;
+
+    const deals = await new EpicProvider().fetchDeals({
+      locale: 'ru',
+      steamRegion: 'ua',
+      now: fixedNow,
+      fetchFn,
+    });
+
+    expect(deals).toHaveLength(1);
+    expect(deals[0].title).toBe('Monument Valley 3');
+    expect(deals[0].source).toBe('epic');
+    expect(deals[0].originalPriceText).toBe('$14.99');
+  });
+
+  it('SteamStoreProvider keeps only $0.00/-100% deals and drops partial discounts', async () => {
+    const html = `
+      <a href="https://store.steampowered.com/app/24010/Train_Sim/" data-ds-appid="24010">
+        <span class="title">Train Sim</span>
+        <div class="discount_original_price">$29.99</div>
+        <div class="discount_final_price">$5.99</div>
+      </a>
+      <a href="https://store.steampowered.com/app/222621/Holiday_Express/" data-ds-appid="222621">
+        <span class="title">Holiday Express</span>
+        <div class="discount_pct">-100%</div>
+        <div class="discount_original_price">$6.99</div>
+        <div class="discount_final_price">$0.00</div>
+      </a>
+    `;
+    const fetchFn = (async () => mockJsonResponse({ success: 1, results_html: html })) as typeof fetch;
+    const deals = await new SteamStoreProvider().fetchDeals({
+      locale: 'ru',
+      steamRegion: 'ua',
+      now: fixedNow,
+      fetchFn,
+    });
+    expect(deals).toHaveLength(1);
+    expect(deals[0].steamAppId).toBe(222621);
+    expect(deals[0].originalPriceUsd).toBe(6.99);
+  });
+
+  it('SteamFreeWeekendProvider verifies candidates against live store HTML marker', async () => {
+    const rss = `<rss><channel>
+      <item><title>Portal 2 Free Weekend is live!</title><link>https://store.steampowered.com/app/620/</link><pubDate>Mon, 28 Dec 2026 08:00:00 +0000</pubDate></item>
+      <item><title>Old Game Free Weekend recap</title><link>https://store.steampowered.com/app/999/</link><pubDate>Mon, 28 Dec 2026 08:00:00 +0000</pubDate></item>
+    </channel></rss>`;
+
+    const fetchFn = (async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.includes('feeds/news.xml')) return mockTextResponse(rss);
+      if (url.includes('/featured')) return mockJsonResponse({});
+      if (url.includes('/app/620/')) {
+        return mockTextResponse(
+          '<div id="appHubAppName">Portal 2</div><div class="game_area_purchase_game_free_weekend">Play for free! Ends in 2 days 4 hours</div>',
+        );
+      }
+      return mockTextResponse('<div id="appHubAppName">Old Game</div>');
+    }) as typeof fetch;
+
+    const deals = await new SteamFreeWeekendProvider().fetchDeals({
+      locale: 'ru',
+      steamRegion: 'ua',
+      now: fixedNow,
+      fetchFn,
+    });
+    expect(deals).toHaveLength(1);
+    expect(deals[0].steamAppId).toBe(620);
+    expect(deals[0].dealType).toBe('free_weekend');
+    expect(deals[0].endsAt).toBeTruthy();
+  });
+
+  it('GamerPowerProvider resolves redirects for Fanatical/Lenovo/Alienware and skips expired entries', async () => {
+    const fetchFn = (async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.includes('/api/giveaways')) {
+        return mockJsonResponse([
+          {
+            id: 1,
+            title: 'Prey (Steam) Key Giveaway',
+            worth: '$29.99',
+            open_giveaway_url: 'https://www.gamerpower.com/open/prey-fanatical',
+            type: 'Game',
+            platforms: 'PC, Steam',
+            end_date: '2027-01-05 23:59:00',
+            status: 'Active',
+          },
+          {
+            id: 2,
+            title: 'Old Expired Game',
+            worth: '$9.99',
+            open_giveaway_url: 'https://www.gamerpower.com/open/expired',
+            type: 'Game',
+            platforms: 'PC, Steam',
+            end_date: '2025-01-01 00:00:00',
+            status: 'Active',
+          },
+        ]);
+      }
+      if (url.includes('prey-fanatical')) {
+        return mockTextResponse('', 301, {
+          location: 'https://www.fanatical.com/en/game/prey',
+        });
+      }
+      return mockTextResponse('', 404);
+    }) as typeof fetch;
+
+    const deals = await new GamerPowerProvider().fetchDeals({
+      locale: 'ru',
+      steamRegion: 'ua',
+      now: fixedNow,
+      fetchFn,
+    });
+
+    expect(deals).toHaveLength(1);
+    expect(deals[0].source).toBe('fanatical');
+    expect(deals[0].dealType).toBe('steam_key');
+    expect(deals[0].directUrl).toBe('https://www.fanatical.com/en/game/prey');
+    expect(deals[0].attribution).toBe('GamerPower.com');
+  });
+
+  it('CheapSharkProvider captures 100% off Fanatical Steam keys', async () => {
+    const fetchFn = (async () =>
+      mockJsonResponse([
+        {
+          dealID: 'abc',
+          title: 'Metro Exodus',
+          storeID: '15',
+          salePrice: '0.00',
+          normalPrice: '29.99',
+          savings: '100.000000',
+          steamAppID: '412020',
+          thumb: 'https://example.com/t.jpg',
+        },
+        {
+          dealID: 'def',
+          title: 'Not Free',
+          storeID: '15',
+          salePrice: '1.99',
+          normalPrice: '19.99',
+          savings: '90.0',
+        },
+      ])) as typeof fetch;
+
+    const deals = await new CheapSharkProvider().fetchDeals({
+      locale: 'ru',
+      steamRegion: 'ua',
+      now: fixedNow,
+      fetchFn,
+    });
+    expect(deals).toHaveLength(1);
+    expect(deals[0].source).toBe('fanatical');
+    expect(deals[0].platform).toBe('steam');
+    expect(deals[0].dealType).toBe('steam_key');
+    expect(deals[0].steamAppId).toBe(412020);
+  });
+
+  it('BlueskyFgfProvider parses [Platform] (Type) posts and ignores commentary', async () => {
+    const fetchFn = (async () =>
+      mockJsonResponse({
+        feed: [
+          {
+            post: {
+              uri: 'at://1',
+              record: {
+                text: '[Steam] (Game) Fast Taxi Driver is free! https://store.steampowered.com/app/123456/',
+                createdAt: '2026-12-27T14:30:00Z',
+              },
+            },
+          },
+          {
+            post: {
+              uri: 'at://2',
+              record: {
+                text: 'Cool video review! Check our TikTok.',
+                createdAt: '2026-12-27T15:00:00Z',
+              },
+            },
+          },
+        ],
+      })) as typeof fetch;
+
+    const deals = await new BlueskyFgfProvider().fetchDeals({
+      locale: 'ru',
+      steamRegion: 'ua',
+      now: fixedNow,
+      fetchFn,
+    });
+    expect(deals).toHaveLength(1);
+    expect(deals[0].title).toBe('Fast Taxi Driver');
+    expect(deals[0].steamAppId).toBe(123456);
+    expect(deals[0].platform).toBe('steam');
+  });
+
+  it('GgDealsRssProvider extracts Lenovo drops and skips Epic clickbait', async () => {
+    const xml = `<rss><channel>
+      <item>
+        <title>FREE Prey Steam key drop is now live on Lenovo Gaming (updated)</title>
+        <link>https://gg.deals/freebie/prey-lenovo/</link>
+        <pubDate>Mon, 28 Dec 2026 10:00:00 +0000</pubDate>
+        <description><![CDATA[<img src="https://img.gg.deals/prey.jpg" /><p>Grab Prey free!</p>]]></description>
+      </item>
+      <item>
+        <title>Epic's twelfth mystery freebie (December 27) is an award-winning game!</title>
+        <link>https://gg.deals/freebie/epic-mystery/</link>
+        <pubDate>Mon, 28 Dec 2026 10:00:00 +0000</pubDate>
+      </item>
+    </channel></rss>`;
+
+    const fetchFn = (async () => mockTextResponse(xml)) as typeof fetch;
+    const deals = await new GgDealsRssProvider().fetchDeals({
+      locale: 'ru',
+      steamRegion: 'ua',
+      now: fixedNow,
+      fetchFn,
+    });
+    expect(deals).toHaveLength(1);
+    expect(deals[0].source).toBe('lenovo');
+    expect(deals[0].platform).toBe('steam');
+    expect(deals[0].dealType).toBe('steam_key');
+    expect(deals[0].title).toBe('Prey');
+    expect(deals[0].imageUrl).toBe('https://img.gg.deals/prey.jpg');
+  });
+});

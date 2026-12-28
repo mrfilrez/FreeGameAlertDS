@@ -1,0 +1,37 @@
+{
+  "name": "freegamealertds",
+  "version": "1.0.0",
+  "description": "Configurable Discord bot for 100% free game giveaways, Steam key drops (Fanatical, Lenovo, Alienware, etc.), and Free Weekends with Steam +1 Game Collector badge detection.",
+  "type": "module",
+  "main": "dist/index.js",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "build": "tsc",
+    "start": "node dist/index.js",
+    "deploy": "tsx src/deploy-commands.ts",
+    "deploy:prod": "node dist/deploy-commands.js",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "smoke": "tsx src/scripts/smokeTest.ts"
+  },
+  "dependencies": {
+    "better-sqlite3": "^13.2.0",
+    "discord.js": "^14.29.0",
+    "dotenv": "^18.0.10",
+    "fast-xml-parser": "^5.12.2",
+    "pino": "^10.4.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "^9.6.0",
+    "@types/node": "^22.0.0",
+    "tsx": "^4.23.16",
+    "typescript": "^5.9.3",
+    "vitest": "^5.1.2"
+  },
+  "license": "MIT"
+}

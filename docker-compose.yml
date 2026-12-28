@@ -1,0 +1,11 @@
+services:
+  freegamealertds:
+    build: .
+    container_name: freegamealertds
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      - DATABASE_PATH=/app/data/freegamealert.db
+    volumes:
+      - ./data:/app/data
