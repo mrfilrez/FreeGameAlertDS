@@ -273,13 +273,23 @@ export async function handleComponentOrModalInteraction(
     return true;
   }
 
-  // Role select
-  if (interaction.isRoleSelectMenu() && customId === 'cfg:role:default') {
+  // Role selects
+  if (interaction.isRoleSelectMenu() && customId.startsWith('cfg:role:')) {
     const roleId = interaction.values[0] ?? null;
-    const updated = ctx.settingsRepo.patch(guildId, {
-      mentions: { defaultRoleId: roleId },
-    });
-    await interaction.update(renderSettingsDashboard(updated, 'channels', t.ui.saved));
+    const key = customId.slice('cfg:role:'.length);
+    let updated = current;
+    if (key === 'default') {
+      updated = ctx.settingsRepo.patch(guildId, { mentions: { defaultRoleId: roleId } });
+    } else if (key === 'free_to_keep') {
+      updated = ctx.settingsRepo.patch(guildId, { mentions: { freeToKeepRoleId: roleId } });
+    } else if (key === 'free_weekend') {
+      updated = ctx.settingsRepo.patch(guildId, { mentions: { freeWeekendRoleId: roleId } });
+    } else if (key === 'plus_one') {
+      updated = ctx.settingsRepo.patch(guildId, { mentions: { plusOneRoleId: roleId } });
+    } else {
+      return false;
+    }
+    await interaction.update(renderSettingsDashboard(updated, 'roles', t.ui.saved));
     return true;
   }
 

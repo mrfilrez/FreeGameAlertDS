@@ -18,6 +18,7 @@ import {
   truncateText,
 } from '../utils/text.js';
 import { formatDiscordTimestamp } from '../utils/time.js';
+import { evaluateSteamPlusOne } from './steamEnricher.js';
 
 export interface RenderedDealMessage {
   content?: string;
@@ -80,12 +81,14 @@ function formatPlusOneText(
       : t.plusOne.na;
   }
 
-  const info = deal.steam?.plusOne;
-  if (!info) {
-    return includeReason
-      ? `${t.plusOne.unknown}\n*${t.plusOne.reasons.unverified}*`
-      : t.plusOne.unknown;
-  }
+  const info =
+    deal.steam?.plusOne ??
+    evaluateSteamPlusOne({
+      platform: deal.platform,
+      source: deal.source,
+      dealType: deal.dealType,
+      verified: false,
+    });
 
   const label = t.plusOne[info.status];
   if (!includeReason) return label;

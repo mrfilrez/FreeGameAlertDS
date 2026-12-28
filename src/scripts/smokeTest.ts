@@ -6,7 +6,7 @@ import { StatsRepo } from '../database/statsRepo.js';
 import { createProviders } from '../providers/index.js';
 import { DealAggregator } from '../services/dealAggregator.js';
 import { renderDealMessage } from '../services/embedBuilder.js';
-import { SteamEnricher } from '../services/steamEnricher.js';
+import { evaluateSteamPlusOne, SteamEnricher } from '../services/steamEnricher.js';
 import { setLoggerLevel } from '../utils/logger.js';
 
 async function main(): Promise<void> {
@@ -50,7 +50,14 @@ async function main(): Promise<void> {
   const sampleList = result.deals.slice(0, 12);
   console.log('\n--- Sample Merged Deals ---');
   for (const d of sampleList) {
-    const plusOne = d.steam?.plusOne.status ?? (d.platform === 'steam' ? 'unknown' : 'na');
+    const plusOne =
+      d.steam?.plusOne.status ??
+      evaluateSteamPlusOne({
+        platform: d.platform,
+        source: d.source,
+        dealType: d.dealType,
+        verified: false,
+      }).status;
     console.log(
       `  • [${d.source} → ${d.platform}] (${d.dealType}) ${d.title} | price=${d.originalPriceText ?? 'N/A'} | +1=${plusOne} | ends=${d.endsAt ?? 'N/A'} | providers=${d.providers.join(',')}`,
     );
@@ -65,7 +72,14 @@ async function main(): Promise<void> {
   );
   console.log(`\n--- Third-Party / Steam Key Drops (${keyDrops.length}) ---`);
   for (const d of keyDrops.slice(0, 10)) {
-    const plusOne = d.steam?.plusOne.status ?? (d.platform === 'steam' ? 'unknown' : 'na');
+    const plusOne =
+      d.steam?.plusOne.status ??
+      evaluateSteamPlusOne({
+        platform: d.platform,
+        source: d.source,
+        dealType: d.dealType,
+        verified: false,
+      }).status;
     console.log(
       `  • [${d.source} → ${d.platform}] (${d.dealType}) ${d.title} | price=${d.originalPriceText ?? 'N/A'} | +1=${plusOne} | providers=${d.providers.join(',')}`,
     );

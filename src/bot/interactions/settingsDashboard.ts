@@ -24,6 +24,7 @@ import { truncateText } from '../../utils/text.js';
 export type DashboardTab =
   | 'overview'
   | 'channels'
+  | 'roles'
   | 'style'
   | 'fields'
   | 'filters'
@@ -83,9 +84,24 @@ export function renderSettingsDashboard(
   notice?: string,
 ): { embeds: EmbedBuilder[]; components: AnyComponentRow[] } {
   const t = getTranslator(settings.locale);
+  const tabTitle =
+    tab === 'extras'
+      ? t.ui.tabExtras
+      : tab === 'channels'
+        ? t.ui.tabChannels
+        : tab === 'roles'
+          ? (settings.locale === 'ru' ? 'Роли пингов' : 'Ping Roles')
+          : tab === 'style'
+            ? t.ui.tabStyle
+            : tab === 'fields'
+              ? t.ui.tabFields
+              : tab === 'filters'
+                ? t.ui.tabFilters
+                : t.ui.tabOverview;
+
   const embed = new EmbedBuilder()
     .setColor(0x5865f2)
-    .setTitle(`${t.ui.dashboardTitle} — ${tab === 'extras' ? t.ui.tabExtras : tab === 'channels' ? t.ui.tabChannels : tab === 'style' ? t.ui.tabStyle : tab === 'fields' ? t.ui.tabFields : tab === 'filters' ? t.ui.tabFilters : t.ui.tabOverview}`);
+    .setTitle(`${t.ui.dashboardTitle} — ${tabTitle}`);
 
   const rows: AnyComponentRow[] = [buildTabBar(tab, settings)];
 
@@ -160,12 +176,52 @@ export function renderSettingsDashboard(
         new ChannelSelectMenuBuilder()
           .setCustomId('cfg:channel:weekend')
           .setPlaceholder(t.ui.weekendChannelLabel)
-          .addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement),
+          .addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement)
+          .setMinValues(0)
+          .setMaxValues(1),
       ),
+      new ActionRowBuilder<ButtonBuilder>().addComponents(
+        new ButtonBuilder()
+          .setCustomId('cfg:tab:roles')
+          .setLabel(settings.locale === 'ru' ? '🔔 Роли пингов (4)' : '🔔 Ping Roles (4)')
+          .setStyle(ButtonStyle.Primary),
+      ),
+    );
+  } else if (tab === 'roles') {
+    const m = settings.mentions;
+    embed.addFields(
+      { name: t.ui.defaultRoleLabel, value: m.defaultRoleId ? `<@&${m.defaultRoleId}>` : t.ui.notSet, inline: true },
+      { name: t.ui.freeToKeepRoleLabel, value: m.freeToKeepRoleId ? `<@&${m.freeToKeepRoleId}>` : t.ui.notSet, inline: true },
+      { name: t.ui.freeWeekendRoleLabel, value: m.freeWeekendRoleId ? `<@&${m.freeWeekendRoleId}>` : t.ui.notSet, inline: true },
+      { name: t.ui.plusOneRoleLabel, value: m.plusOneRoleId ? `<@&${m.plusOneRoleId}>` : t.ui.notSet, inline: true },
+    );
+
+    rows.push(
       new ActionRowBuilder<RoleSelectMenuBuilder>().addComponents(
         new RoleSelectMenuBuilder()
           .setCustomId('cfg:role:default')
           .setPlaceholder(t.ui.defaultRoleLabel)
+          .setMinValues(0)
+          .setMaxValues(1),
+      ),
+      new ActionRowBuilder<RoleSelectMenuBuilder>().addComponents(
+        new RoleSelectMenuBuilder()
+          .setCustomId('cfg:role:free_to_keep')
+          .setPlaceholder(t.ui.freeToKeepRoleLabel)
+          .setMinValues(0)
+          .setMaxValues(1),
+      ),
+      new ActionRowBuilder<RoleSelectMenuBuilder>().addComponents(
+        new RoleSelectMenuBuilder()
+          .setCustomId('cfg:role:free_weekend')
+          .setPlaceholder(t.ui.freeWeekendRoleLabel)
+          .setMinValues(0)
+          .setMaxValues(1),
+      ),
+      new ActionRowBuilder<RoleSelectMenuBuilder>().addComponents(
+        new RoleSelectMenuBuilder()
+          .setCustomId('cfg:role:plus_one')
+          .setPlaceholder(t.ui.plusOneRoleLabel)
           .setMinValues(0)
           .setMaxValues(1),
       ),

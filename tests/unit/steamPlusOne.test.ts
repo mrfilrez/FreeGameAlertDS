@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { evaluateSteamPlusOne } from '../../src/services/steamEnricher.js';
+import { evaluateSteamPlusOne, SteamEnricher } from '../../src/services/steamEnricher.js';
+import type { GameDeal } from '../../src/types/deal.js';
 
 describe('evaluateSteamPlusOne', () => {
   it('returns na for non-Steam platforms', () => {
@@ -161,5 +162,86 @@ describe('evaluateSteamPlusOne', () => {
       dropsCards: null,
       reasonCode: 'unverified',
     });
+  });
+});
+
+describe('SteamEnricher prioritization', () => {
+  it('enriches steam_key before loot when maxEnrichPerCycle is limited and keeps original order', async () => {
+    const requestedUrls: string[] = [];
+    const fetchFn = (async (input: string | URL | Request) => {
+      const url = String(input);
+      requestedUrls.push(url);
+      if (url.includes('appdetails?appids=480490')) {
+        return new Response(
+          JSON.stringify({
+            '480490': {
+              success: true,
+              data: {
+                type: 'game',
+                name: 'Prey',
+                is_free: false,
+                short_description: 'Sci-fi thriller aboard Talos I.',
+                price_overview: { initial: 2999, final: 2999, discount_percent: 0, initial_formatted: '$29.99' },
+              },
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response('<html>90% of the 33,400 user reviews</html>', { status: 200 });
+    }) as typeof fetch;
+
+    const baseDeal: GameDeal = {
+      id: 'd-loot',
+      dedupeKey: 'k-loot',
+      title: 'Loot Box',
+      normalizedTitle: 'loot box',
+      description: null,
+      instructions: null,
+      dealType: 'loot',
+      source: 'alienware',
+      sourceName: 'Alienware Arena',
+      platform: 'steam',
+      url: 'https://na.alienwarearena.com/',
+      directUrl: 'https://na.alienwarearena.com/',
+      storeUrl: null,
+      imageUrl: null,
+      thumbnailUrl: null,
+      originalPriceText: null,
+      originalPriceUsd: null,
+      discountPercent: null,
+      startsAt: null,
+      endsAt: null,
+      publishedAt: null,
+      steamAppId: 111111,
+      steam: null,
+      providers: ['gamerpower'],
+      attribution: null,
+      isActive: true,
+    };
+
+    const keyDeal: GameDeal = {
+      ...baseDeal,
+      id: 'd-key',
+      dedupeKey: 'k-key',
+      title: 'Prey',
+      normalizedTitle: 'prey',
+      dealType: 'steam_key',
+      source: 'fanatical',
+      sourceName: 'Fanatical',
+      steamAppId: 480490,
+    };
+
+    const enricher = new SteamEnricher({ fetchFn, delayMs: 0, maxEnrichPerCycle: 1 });
+    const out = await enricher.enrichDeals([baseDeal, keyDeal]);
+
+    // Original order preserved
+    expect(out[0].id).toBe('d-loot');
+    expect(out[1].id).toBe('d-key');
+    // Budget spent on steam_key (480490), not loot (111111)
+    expect(out[0].steam).toBeNull();
+    expect(out[1].steam?.plusOne.status).toBe('yes');
+    expect(requestedUrls.some((u) => u.includes('111111'))).toBe(false);
+    expect(requestedUrls.some((u) => u.includes('480490'))).toBe(true);
   });
 });

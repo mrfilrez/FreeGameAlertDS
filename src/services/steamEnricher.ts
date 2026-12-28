@@ -419,20 +419,37 @@ export class SteamEnricher {
   }
 
   async enrichDeals(deals: GameDeal[], signal?: AbortSignal): Promise<GameDeal[]> {
-    let enrichedCount = 0;
-    const output: GameDeal[] = [];
-
-    for (const deal of deals) {
-      if (deal.platform !== 'steam') {
-        output.push(deal);
-        continue;
+    const priorityOf = (d: GameDeal): number => {
+      switch (d.dealType) {
+        case 'steam_key':
+          return 0;
+        case 'free_to_keep':
+          return 1;
+        case 'free_weekend':
+          return 2;
+        case 'dlc':
+          return 3;
+        case 'beta':
+          return 4;
+        case 'loot':
+          return 5;
       }
+    };
 
+    const output: GameDeal[] = [...deals];
+    const steamIndices = deals
+      .map((deal, idx) => ({ deal, idx }))
+      .filter(({ deal }) => deal.platform === 'steam')
+      .sort((a, b) => priorityOf(a.deal) - priorityOf(b.deal));
+
+    let enrichedCount = 0;
+
+    for (const { deal, idx } of steamIndices) {
       if (enrichedCount >= this.maxEnrichPerCycle) {
-        output.push({
+        output[idx] = {
           ...deal,
           steam: deal.steam ?? null,
-        });
+        };
         continue;
       }
 
@@ -445,7 +462,7 @@ export class SteamEnricher {
       }
 
       if (!appId) {
-        output.push(deal);
+        output[idx] = deal;
         continue;
       }
 
@@ -465,7 +482,7 @@ export class SteamEnricher {
       }
 
       if (!enrichment) {
-        output.push({ ...deal, steamAppId: appId });
+        output[idx] = { ...deal, steamAppId: appId };
         continue;
       }
 
@@ -502,7 +519,7 @@ export class SteamEnricher {
           : finalEnrichment.promoEndsAt) ??
         null;
 
-      output.push({
+      output[idx] = {
         ...deal,
         dealType,
         steamAppId: appId,
@@ -515,7 +532,7 @@ export class SteamEnricher {
         originalPriceText: deal.originalPriceText ?? finalEnrichment.originalPriceText,
         endsAt,
         steam: finalEnrichment,
-      });
+      };
     }
 
     return output;

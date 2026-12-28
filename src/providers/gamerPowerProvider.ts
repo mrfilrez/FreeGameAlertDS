@@ -98,7 +98,15 @@ export class GamerPowerProvider implements DealProvider {
     let freshRedirects = 0;
     const results: RawDeal[] = [];
 
-    for (const item of items) {
+    const priorityOf = (item: GamerPowerItem): number => {
+      const t = (item.type ?? '').toLowerCase();
+      if (t.includes('game')) return 0;
+      if (t.includes('dlc')) return 1;
+      return 2;
+    };
+    const prioritizedItems = [...items].sort((a, b) => priorityOf(a) - priorityOf(b));
+
+    for (const item of prioritizedItems) {
       if (!item?.id || !item.title) continue;
       if (item.status && item.status.toLowerCase() !== 'active') continue;
 

@@ -309,4 +309,53 @@ describe('providers (mocked HTTP)', () => {
     expect(deals[0].title).toBe('Prey');
     expect(deals[0].imageUrl).toBe('https://img.gg.deals/prey.jpg');
   });
+
+  it('GamerPowerProvider resolves redirects for Game items before DLC/Loot items', async () => {
+    const redirectOrder: string[] = [];
+    const fetchFn = (async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.includes('/api/giveaways')) {
+        const dlcItems = Array.from({ length: 16 }, (_, idx) => ({
+          id: 100 + idx,
+          title: `Loot Pack ${idx} (Steam) Key Giveaway`,
+          open_giveaway_url: `https://www.gamerpower.com/open/dlc-${idx}`,
+          type: 'DLC',
+          platforms: 'PC, Steam',
+          end_date: '2027-01-10 00:00:00',
+          status: 'Active',
+        }));
+        return mockJsonResponse([
+          ...dlcItems,
+          {
+            id: 999,
+            title: 'Real Game (Steam) Key Giveaway',
+            worth: '$19.99',
+            open_giveaway_url: 'https://www.gamerpower.com/open/real-game',
+            type: 'Game',
+            platforms: 'PC, Steam',
+            end_date: '2027-01-10 00:00:00',
+            status: 'Active',
+          },
+        ]);
+      }
+      redirectOrder.push(url);
+      if (url.includes('real-game')) {
+        return mockTextResponse('', 301, { location: 'https://www.fanatical.com/en/game/real-game' });
+      }
+      return mockTextResponse('', 301, { location: 'https://na.alienwarearena.com/dlc' });
+    }) as typeof fetch;
+
+    const deals = await new GamerPowerProvider().fetchDeals({
+      locale: 'ru',
+      steamRegion: 'ua',
+      now: fixedNow,
+      fetchFn,
+    });
+
+    expect(redirectOrder[0]).toContain('real-game');
+    expect(redirectOrder).toHaveLength(15);
+    const realGame = deals.find((d) => d.externalId === 'gp:999');
+    expect(realGame?.source).toBe('fanatical');
+    expect(realGame?.directUrl).toBe('https://www.fanatical.com/en/game/real-game');
+  });
 });

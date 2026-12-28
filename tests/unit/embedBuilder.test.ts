@@ -95,4 +95,17 @@ describe('embedBuilder', () => {
     expect(json.author?.name).toContain('Free Steam Key');
     expect(JSON.stringify(json.fields)).toContain('+1 Game Collector');
   });
+
+  it('shows deterministic +0 status for unenriched Steam free_weekend and loot deals', () => {
+    const s = createDefaultGuildSettings('g1');
+    const unenrichedWeekend = { ...steamWeekend, steam: null };
+    const weekendFields = JSON.stringify(renderDealMessage(unenrichedWeekend, s).embeds[0].toJSON().fields);
+    expect(weekendFields).toContain('❌ Нет (+0)');
+    expect(weekendFields).not.toContain('❔ Не проверено');
+
+    const unenrichedLoot = { ...fanaticalKey, dealType: 'loot' as const, steam: null };
+    const lootFields = JSON.stringify(renderDealMessage(unenrichedLoot, s).embeds[0].toJSON().fields);
+    expect(lootFields).toContain('❌ Нет (+0)');
+    expect(lootFields).not.toContain('❔ Не проверено');
+  });
 });
