@@ -195,4 +195,17 @@ describe('DealAggregator', () => {
     expect(res.deals[0].steamAppId).toBeNull();
     expect(res.deals[0].storeUrl).toBeNull();
   });
+  it('keeps different known Steam key merchants separate even before AppID resolution', async () => {
+    const p: DealProvider = {
+      name: 'gamerpower',
+      fetchDeals: async () => [
+        { provider: 'gamerpower', externalId: '1', title: 'Prey', dealType: 'steam_key', source: 'fanatical', platform: 'steam', url: 'https://fanatical.com/prey' },
+        { provider: 'gamerpower', externalId: '2', title: 'Prey', dealType: 'steam_key', source: 'lenovo', platform: 'steam', url: 'https://gaming.lenovo.com/prey' },
+      ],
+    };
+    const result = await new DealAggregator([p]).run({ locale: 'ru', steamRegion: 'ua' });
+    expect(result.deals).toHaveLength(2);
+    expect(new Set(result.deals.map(d => d.dedupeKey)).size).toBe(2);
+  });
+
 });

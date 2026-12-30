@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+import { normalizeTitle } from '../utils/text.js';
 import type { GameDeal, SteamEnrichment } from '../types/deal.js';
 import type { SqliteDatabase } from './db.js';
 
@@ -149,6 +151,58 @@ export class DealsRepo {
       )
       .get(guildId, dealKey);
     return Boolean(row);
+  }
+
+  private hasSteamGiveawayHistory(guildId: string, deal: GameDeal): boolean {
+    if (deal.platform !== 'steam' || !['steam_key', 'free_to_keep'].includes(deal.dealType)) return false;
+
+    // Legacy notifications were keyed before Steam enrichment. Match the stored
+    // app ID (or exact normalized title if either side has no ID), not the
+    // provider-specific key. Don't suppress two explicitly different stores.
+    const rows = this.db.prepare(
+      `SELECT d.data_json, s.sent_at FROM sent_notifications s
+       JOIN deals d ON d.id = s.deal_id
+       WHERE s.guild_id = ? AND json_valid(d.data_json)
+       AND json_extract(d.data_json, '$.platform') = 'steam'
+       AND json_extract(d.data_json, '$.dealType') IN ('steam_key', 'free_to_keep')
+       AND (
+         json_extract(d.data_json, '$.steamAppId') = ?
+         OR json_extract(d.data_json, '$.normalizedTitle') = ?
+       )`,
+    ).all(guildId, deal.steamAppId, normalizeTitle(deal.title)) as Array<{ data_json: string; sent_at: string }>;
+
+    for (const row of rows) {
+      const previous = JSON.parse(row.data_json) as GameDeal;
+      if (previous.steamAppId && deal.steamAppId && previous.steamAppId !== deal.steamAppId) continue;
+      if (previous.source === deal.source) return true;
+      // A newly resolved store can be the same giveaway that was previously
+      // published with source=other. Only reconcile nearby discoveries, not
+      // later giveaways from an unrelated known merchant.
+      if ((previous.source === 'other' || deal.source === 'other') &&
+          Date.now() - Date.parse(row.sent_at) <= 2 * DAY_MS) return true;
+    }
+    return false;
+  }
+
+  claimNotification(guildId: string, deal: GameDeal, dealKey: string): string | null {
+    // An IMMEDIATE transaction serializes the check + claim even across bot
+    // processes sharing SQLite. A stale claim expires after a crashed sender.
+    return this.db.transaction(() => {
+      if (this.hasBeenSent(guildId, dealKey) || this.hasSteamGiveawayHistory(guildId, deal)) return null;
+      const now = Date.now();
+      this.db.prepare('DELETE FROM notification_claims WHERE expires_at <= ?').run(now);
+      const token = randomUUID();
+      const inserted = this.db.prepare(
+        'INSERT OR IGNORE INTO notification_claims (guild_id, deal_key, token, expires_at) VALUES (?, ?, ?, ?)',
+      ).run(guildId, dealKey, token, now + 10 * 60 * 1000);
+      return inserted.changes ? token : null;
+    }).immediate();
+  }
+
+  releaseNotification(guildId: string, dealKey: string, token: string): void {
+    this.db.prepare(
+      'DELETE FROM notification_claims WHERE guild_id = ? AND deal_key = ? AND token = ?',
+    ).run(guildId, dealKey, token);
   }
 
   markSent(

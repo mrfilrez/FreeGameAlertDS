@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { PermissionFlagsBits, type Client, type GuildTextBasedChannel } from 'discord.js';
 import type { DealsRepo } from '../database/dealsRepo.js';
 import type { GuildSettingsRepo } from '../database/guildSettingsRepo.js';
@@ -50,17 +51,18 @@ export class Notifier {
         }
 
         const notificationKey = this.dealsRepo.notificationKey(deal);
-        if (this.dealsRepo.hasBeenSent(settings.guildId, notificationKey)) {
-          result.skippedDuplicates++;
-          continue;
-        }
-
         const targetChannelId =
           deal.dealType === 'free_weekend' && settings.freeWeekendChannelId
             ? settings.freeWeekendChannelId
             : settings.channelId;
 
         if (!targetChannelId) continue;
+
+        const claim = this.dealsRepo.claimNotification(settings.guildId, deal, notificationKey);
+        if (!claim) {
+          result.skippedDuplicates++;
+          continue;
+        }
 
         try {
           const channel = await this.client.channels.fetch(targetChannelId);
@@ -91,7 +93,13 @@ export class Notifier {
           }
 
           const payload = renderDealMessage(deal, settings);
-          const message = await textChannel.send(payload);
+          // Discord additionally deduplicates equal nonces for a few minutes.
+          // This covers an ambiguous network retry or overlapping instances
+          // even when they don't share a SQLite file.
+          const nonce = createHash('sha256')
+            .update(JSON.stringify([targetChannelId, notificationKey]))
+            .digest('hex').slice(0, 25);
+          const message = await textChannel.send({ ...payload, nonce, enforceNonce: true });
 
           this.dealsRepo.markSent(
             settings.guildId,
@@ -138,6 +146,8 @@ export class Notifier {
             },
             'Failed to deliver deal notification',
           );
+        } finally {
+          this.dealsRepo.releaseNotification(settings.guildId, notificationKey, claim);
         }
       }
     }

@@ -227,4 +227,119 @@ describe('end-to-end mocked pipeline', () => {
     }
   });
 
+  it('reconciles Steam identities after enrichment, preserves sent history, and claims concurrent sends', async () => {
+    const db = openDatabase(':memory:');
+    try {
+      const dealsRepo = new DealsRepo(db);
+      const settingsRepo = new GuildSettingsRepo(db);
+      settingsRepo.patch('guild-1', { channelId: 'ch-main' });
+      const common: RawDeal = {
+        provider: 'bluesky_fgf', externalId: 'reddit:deep',
+        title: 'Deep Drift Signal Below', dealType: 'steam_key', source: 'other',
+        platform: 'steam', url: 'https://redd.it/1yx7kfo',
+      };
+      let offers: RawDeal[] = [
+        common,
+        { ...common, externalId: 'other', title: 'Deep Drift Signal Below - Free', steamAppId: 4777880 },
+      ];
+      const provider: DealProvider = { name: 'bluesky_fgf', fetchDeals: async () => offers };
+      const enricher = {
+        enrichDeals: async (deals: import('../../src/types/deal.js').GameDeal[]) =>
+          deals.map((deal) => ({ ...deal, steamAppId: 4777880 })),
+      } as unknown as SteamEnricher;
+      const aggregator = new DealAggregator([provider], { dealsRepo, enricher });
+      const send = vi.fn(async () => ({ id: 'message' }));
+      const mockClient = { channels: { fetch: async () => ({
+        isTextBased: () => true, isDMBased: () => false, guild: { members: { me: null } }, send,
+      }) } } as unknown as Client;
+      const first = new Notifier(mockClient, settingsRepo, dealsRepo, { spacingMs: 0 });
+      const second = new Notifier(mockClient, settingsRepo, dealsRepo, { spacingMs: 0 });
+      const run = () => aggregator.run({ locale: 'en', steamRegion: 'us' });
+      const result = await run();
+      expect(result.deals).toHaveLength(1);
+      expect(result.deals[0].dedupeKey).toBe('steam:4777880:game:other');
+
+      // Simulate the old version's title-only persisted key for this same app.
+      const canonical = result.deals[0];
+      const legacy = { ...canonical, id: 'legacy', dedupeKey: 'steam:deep drift signal below:game' };
+      dealsRepo.upsertDeal(legacy);
+      dealsRepo.markSent('guild-1', legacy.dedupeKey, legacy.id, 'ch-main', 'old-message');
+      expect((await first.dispatch(result.deals)).sent).toBe(0);
+
+      // When Reddit resolves the real store, don't repost the same recent
+      // announcement. A new guild still receives it once.
+      offers = [{ ...common, source: 'steam', dealType: 'free_to_keep', steamAppId: 4777880 }];
+      const resolved = await run();
+      expect((await first.dispatch(resolved.deals)).sent).toBe(0);
+      settingsRepo.patch('guild-2', { channelId: 'ch-main' });
+      const dispatched = await Promise.all([first.dispatch(resolved.deals), second.dispatch(resolved.deals)]);
+      expect(dispatched.reduce((sum, r) => sum + r.sent, 0)).toBe(1);
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(send).toHaveBeenCalledWith(expect.objectContaining({
+        enforceNonce: true, nonce: expect.stringMatching(/^[a-f0-9]{25}$/),
+      }));
+    } finally {
+      db.close();
+    }
+  });
+
+  it('releases the notification claim when Discord sending fails', async () => {
+    const db = openDatabase(':memory:');
+    try {
+      const repo = new DealsRepo(db);
+      const settings = new GuildSettingsRepo(db);
+      settings.patch('guild-1', { channelId: 'ch-main' });
+      const provider: DealProvider = { name: 'bluesky_fgf', fetchDeals: async () => [{
+        provider: 'bluesky_fgf', externalId: 'one', title: 'Example', dealType: 'steam_key',
+        source: 'lenovo', platform: 'steam', steamAppId: 12345, url: 'https://gaming.lenovo.com/drop',
+      }] };
+      const result = await new DealAggregator([provider], { dealsRepo: repo }).run({ locale: 'en', steamRegion: 'us' });
+      const send = vi.fn().mockRejectedValueOnce(new Error('temporary error')).mockResolvedValueOnce({ id: 'ok' });
+      const client = { channels: { fetch: async () => ({
+        isTextBased: () => true, isDMBased: () => false, guild: { members: { me: null } }, send,
+      }) } } as unknown as Client;
+      const notifier = new Notifier(client, settings, repo, { spacingMs: 0 });
+      expect((await notifier.dispatch(result.deals)).failed).toBe(1);
+      expect((await notifier.dispatch(result.deals)).sent).toBe(1);
+      expect((await notifier.dispatch(result.deals)).sent).toBe(0);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('uses a stable Discord nonce across two bot instances and keeps different stores distinct', async () => {
+    const dbA = openDatabase(':memory:');
+    const dbB = openDatabase(':memory:');
+    try {
+      const seen = new Map<string, { id: string }>();
+      const send = vi.fn(async (payload: { nonce: string; enforceNonce: boolean }) => {
+        expect(payload.enforceNonce).toBe(true);
+        if (!seen.has(payload.nonce)) seen.set(payload.nonce, { id: String(seen.size + 1) });
+        return seen.get(payload.nonce)!;
+      });
+      const mockClient = { channels: { fetch: async () => ({
+        isTextBased: () => true, isDMBased: () => false, guild: { members: { me: null } }, send,
+      }) } } as unknown as Client;
+      const provider: DealProvider = {
+        name: 'gamerpower',
+        fetchDeals: async () => [
+          { provider: 'gamerpower', externalId: '1', title: 'Prey', dealType: 'steam_key', source: 'fanatical', platform: 'steam', steamAppId: 480490, url: 'https://fanatical.com/prey' },
+          { provider: 'gamerpower', externalId: '2', title: 'Prey', dealType: 'steam_key', source: 'lenovo', platform: 'steam', steamAppId: 480490, url: 'https://gaming.lenovo.com/prey' },
+        ],
+      };
+      const createBot = async (db: ReturnType<typeof openDatabase>) => {
+        const repo = new DealsRepo(db);
+        const settings = new GuildSettingsRepo(db);
+        settings.patch('guild-1', { channelId: 'ch-main' });
+        const deals = (await new DealAggregator([provider], { dealsRepo: repo }).run({ locale: 'en', steamRegion: 'us' })).deals;
+        return new Notifier(mockClient, settings, repo, { spacingMs: 0 }).dispatch(deals);
+      };
+      await Promise.all([createBot(dbA), createBot(dbB)]);
+      expect(send).toHaveBeenCalledTimes(4);
+      expect(seen.size).toBe(2);
+    } finally {
+      dbA.close(); dbB.close();
+    }
+  });
+
 });

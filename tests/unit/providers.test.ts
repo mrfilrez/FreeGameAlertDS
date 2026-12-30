@@ -322,6 +322,52 @@ describe('providers (mocked HTTP)', () => {
     expect(deals[1].dealType).toBe('steam_key');
   });
 
+  it('resolves a Reddit-only FGF post to its actual giveaway source, not the Steam reference', async () => {
+    const fetchFn = (async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.includes('getAuthorFeed')) return mockJsonResponse({ feed: [
+        { post: { uri: 'at://evoland', record: { text: '[Steam] (Game) Evoland 2 is free! https://redd.it/1yxdqzj', createdAt: fixedNow.toISOString() } } },
+        { post: { uri: 'at://deep', record: { text: '[Steam] (Game) Deep Drift Signal Below is free! https://redd.it/1yx7kfo', createdAt: fixedNow.toISOString() } } },
+      ] });
+      if (url.includes('/api/v1/access_token')) return mockJsonResponse({ access_token: 'test-token', expires_in: 3600 });
+      if (url.includes('/comments/1yxdqzj?')) return mockJsonResponse([{ data: { children: [{ data: {
+        id: '1yxdqzj', title: '[Steam] (Game) Evoland 2', link_flair_text: 'Lenovo Queue',
+        url_overridden_by_dest: 'https://gaming.lenovo.com/evoland-2-key-drops',
+        selftext: 'Steam reference: https://store.steampowered.com/app/359310/',
+      } }] } }]);
+      if (url.includes('/comments/1yx7kfo?')) return mockJsonResponse([{ data: { children: [{ data: {
+        id: '1yx7kfo', title: '[Steam] (Game) Deep Drift Signal Below', link_flair_text: 'F2P To Paid',
+        url_overridden_by_dest: 'https://store.steampowered.com/app/4777880/',
+      } }] } }]);
+      return mockTextResponse('', 404);
+    }) as typeof fetch;
+    const deals = await new BlueskyFgfProvider({ clientId: 'test', clientSecret: 'secret', userAgent: 'test-agent' }).fetchDeals({
+      locale: 'ru', steamRegion: 'ua', now: fixedNow, fetchFn,
+    });
+    expect(deals).toHaveLength(2);
+    expect(deals[0]).toMatchObject({
+      source: 'lenovo', sourceName: 'Lenovo Gaming', dealType: 'steam_key',
+      url: 'https://redd.it/1yxdqzj',
+      directUrl: 'https://gaming.lenovo.com/evoland-2-key-drops', steamAppId: 359310,
+    });
+    expect(deals[1]).toMatchObject({
+      source: 'steam', dealType: 'free_to_keep', steamAppId: 4777880,
+    });
+  });
+
+  it('keeps the original Reddit thread if public post metadata is unavailable', async () => {
+    const fetchFn = (async (input: string | URL | Request) => String(input).includes('getAuthorFeed')
+      ? mockJsonResponse({feed: [{post: {record: {text: '[Steam] (Game) Unknown Drop is free! https://redd.it/xyz123', createdAt: fixedNow.toISOString()}}}]})
+      : String(input).includes('/api/v1/access_token')
+        ? mockJsonResponse({ access_token: 'test-token', expires_in: 3600 })
+        : mockTextResponse('Forbidden', 403)) as typeof fetch;
+    const [deal] = await new BlueskyFgfProvider({ clientId: 'test', clientSecret: 'secret', userAgent: 'test-agent' }).fetchDeals({
+      locale: 'ru', steamRegion: 'ua', now: fixedNow, fetchFn,
+    });
+    expect(deal.source).toBe('other');
+    expect(deal.directUrl).toBe('https://redd.it/xyz123');
+  });
+
   it('GgDealsRssProvider extracts Lenovo drops, skips Epic clickbait, and drops posts >36h old', async () => {
     const xml = `<rss><channel>
       <item>

@@ -224,6 +224,20 @@ function buildButtons(
     );
   }
 
+  // A direct merchant link is the claim destination; keep the original
+  // Reddit thread available for discussion and instructions.
+  if (isValidHttpUrl(deal.url) && deal.url !== claimUrl) {
+    const host = getHost(deal.url);
+    if (host === 'redd.it' || host === 'reddit.com' || host.endsWith('.reddit.com')) {
+      row.addComponents(
+        new ButtonBuilder()
+          .setStyle(ButtonStyle.Link)
+          .setLabel(truncateText(t.labels.redditButton, 80))
+          .setURL(deal.url),
+      );
+    }
+  }
+
   if (deal.steamAppId && deal.platform === 'steam') {
     const steamUrl = `https://store.steampowered.com/app/${deal.steamAppId}/`;
     if (claimUrl !== steamUrl) {

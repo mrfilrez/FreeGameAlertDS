@@ -6,6 +6,7 @@ import type { DealProvider, ProviderContext } from '../providers/base.js';
 import type { DealType, GameDeal, RawDeal } from '../types/deal.js';
 import { getLogger } from '../utils/logger.js';
 import {
+  detectSourceFromUrl,
   isAggregatorUrl,
   isValidHttpUrl,
   normalizeTitle,
@@ -21,7 +22,7 @@ function dealTypeGroup(dealType: DealType): string {
   return 'game';
 }
 
-export function buildDedupeKey(raw: RawDeal): string {
+export function buildDedupeKey(raw: Pick<RawDeal, 'title' | 'dealType' | 'source' | 'platform' | 'steamAppId'>): string {
   const group = dealTypeGroup(raw.dealType);
   if (raw.platform === 'steam' && raw.steamAppId) {
     // Same Steam game given away on Steam store merges together;
@@ -32,7 +33,9 @@ export function buildDedupeKey(raw: RawDeal): string {
     return `steam:${raw.steamAppId}:${group}:steam`;
   }
   const norm = normalizeTitle(raw.title);
-  return `${raw.platform}:${norm}:${group}`;
+  return raw.platform === 'steam' && group !== 'weekend'
+    ? `steam:${norm}:${group}:${raw.source}`
+    : `${raw.platform}:${norm}:${group}`;
 }
 
 const THIRD_PARTY_KEY_SOURCES = new Set([
@@ -134,7 +137,8 @@ function shouldPreferIncomingSource(existing: GameDeal, incoming: GameDeal): boo
   const existingIsGenericSteam =
     existing.source === 'steam' &&
     !existing.providers.includes('steam_store') &&
-    !existing.providers.includes('steam_free_weekend');
+    !existing.providers.includes('steam_free_weekend') &&
+    detectSourceFromUrl(existing.directUrl ?? existing.url) !== 'steam';
 
   if (
     THIRD_PARTY_KEY_SOURCES.has(incoming.source) &&
@@ -190,14 +194,53 @@ export function mergeDeals(existing: GameDeal, incoming: GameDeal): GameDeal {
     endsAt: existing.endsAt ?? incoming.endsAt,
     publishedAt: existing.publishedAt ?? incoming.publishedAt,
     steamAppId: existing.steamAppId ?? incoming.steamAppId,
-    steam: existing.steam ?? incoming.steam,
+    steam: useIncomingSource ? incoming.steam ?? existing.steam : existing.steam ?? incoming.steam,
     providers,
     attribution,
-    dealType:
-      existing.dealType === 'free_to_keep' && incoming.dealType === 'steam_key'
-        ? 'steam_key'
-        : existing.dealType,
+    dealType: preferSource === 'steam' &&
+      ((existing.source === 'steam' && existing.dealType === 'free_to_keep') ||
+        (incoming.source === 'steam' && incoming.dealType === 'free_to_keep'))
+      ? 'free_to_keep'
+      : existing.dealType === 'free_to_keep' && incoming.dealType === 'steam_key'
+        ? 'steam_key' : existing.dealType,
   };
+}
+
+function canonicalizeDeal(deal: GameDeal): GameDeal {
+  const dedupeKey = buildDedupeKey(deal);
+  return {
+    ...deal,
+    normalizedTitle: normalizeTitle(deal.title),
+    dedupeKey,
+    id: crypto.createHash('sha1').update(dedupeKey).digest('hex').slice(0, 16),
+  };
+}
+
+function mergeSteamDuplicates(deals: GameDeal[]): GameDeal[] {
+  const finalList: GameDeal[] = [];
+  for (const deal of deals) {
+    if (deal.platform === 'steam') {
+      const matchIdx = finalList.findIndex((existing) => {
+        if (existing.platform !== 'steam') return false;
+        if (dealTypeGroup(existing.dealType) !== dealTypeGroup(deal.dealType)) return false;
+        // Verified AppIDs outrank titles. Never merge two different Steam apps.
+        if (existing.steamAppId && deal.steamAppId) {
+          if (existing.steamAppId !== deal.steamAppId) return false;
+        } else if (existing.normalizedTitle !== deal.normalizedTitle) {
+          return false;
+        }
+        return existing.source === deal.source ||
+          shouldPreferIncomingSource(existing, deal) ||
+          shouldPreferIncomingSource(deal, existing);
+      });
+      if (matchIdx !== -1) {
+        finalList[matchIdx] = canonicalizeDeal(mergeDeals(finalList[matchIdx], deal));
+        continue;
+      }
+    }
+    finalList.push(deal);
+  }
+  return finalList;
 }
 
 export interface AggregationResult {
@@ -265,30 +308,7 @@ export class DealAggregator {
 
     const merged = [...map.values()];
 
-    // Also merge secondary Steam deals matching by normalizedTitle + dealTypeGroup
-    // when sources match OR one side is generic ('other' / non-official 'steam')
-    // while keeping distinct third-party stores (e.g. Fanatical vs Lenovo) separate.
-    const finalList: GameDeal[] = [];
-    for (const d of merged) {
-      if (d.platform === 'steam') {
-        const dGroup = dealTypeGroup(d.dealType);
-        const matchIdx = finalList.findIndex((existing) => {
-          if (existing.platform !== 'steam') return false;
-          if (existing.normalizedTitle !== d.normalizedTitle) return false;
-          if (dealTypeGroup(existing.dealType) !== dGroup) return false;
-          if (existing.source === d.source) return true;
-          if (shouldPreferIncomingSource(existing, d)) return true;
-          if (shouldPreferIncomingSource(d, existing)) return true;
-          return false;
-        });
-
-        if (matchIdx !== -1) {
-          finalList[matchIdx] = mergeDeals(finalList[matchIdx], d);
-          continue;
-        }
-      }
-      finalList.push(d);
-    }
+    const finalList = mergeSteamDuplicates(merged);
 
     // Enrich Steam deals with appdetails + HTML +1 badge checks
     let enriched = finalList;
@@ -297,7 +317,11 @@ export class DealAggregator {
     }
 
     // Remove any deals whose Steam-verified promo end date has passed
-    const activeDeals = enriched.filter((d) => !isExpired(d.endsAt, nowMs));
+    // Resolving an AppID or refining a deal type changes its identity.
+    // Reconcile *after* enrichment as well, then persist/notify canonical keys.
+    const activeDeals = mergeSteamDuplicates(
+      enriched.filter((d) => !isExpired(d.endsAt, nowMs)),
+    ).map(canonicalizeDeal);
 
     // Persist active deals to SQLite
     if (this.options.dealsRepo) {
